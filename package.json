@@ -1,0 +1,17 @@
+{
+  "name": "local-http-server-mcp",
+  "version": "0.1.0",
+  "description": "A shared local HTTP preview server managed through MCP",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "proper-lockfile": "4.1.2",
+    "zod": "4.6.7"
+  }
+}
