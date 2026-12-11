@@ -3,7 +3,8 @@ import { open, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { extname, isAbsolute, join, parse } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { hostname } from './config.js';
+import { hostname, usesNamedPipe } from './config.js';
+import { preferredLocale } from './locale.js';
 import { dashboardPage, directoryPage } from './pages.js';
 
 const mime = {
@@ -60,13 +61,18 @@ function previewPath(target) {
 }
 
 function safeName(name) {
-  return Boolean(name) && !name.startsWith('.') && !/[/\\\p{Cc}\p{Cf}]/u.test(name);
+  if (!name || name.startsWith('.') || /[/\\\p{Cc}\p{Cf}]/u.test(name)) return false;
+  if (!usesNamedPipe) return true;
+  return !/[<>:"|?*]|[. ]$/u.test(name)
+    && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(name);
 }
 
-function sendPage(request, response, html) {
+function sendPage(request, response, html, locale) {
   response.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Length': Buffer.byteLength(html),
+    'Content-Language': locale,
+    Vary: 'Accept-Language',
     'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   });
   response.end(request.method === 'HEAD' ? undefined : html);
@@ -128,7 +134,11 @@ async function selectDashboardFolder(folders, target) {
       const parent = join(folder.directory, ...names.slice(0, depth));
       if (!(await isDirectory(parent))) break;
       const children = await readdir(parent, { withFileTypes: true });
-      branches.push(children.filter((entry) => entry.isDirectory() && safeName(entry.name)).map((entry) => entry.name).sort());
+      const visible = [];
+      for (const entry of children) {
+        if (entry.isDirectory() && safeName(entry.name) && await isDirectory(join(parent, entry.name))) visible.push(entry.name);
+      }
+      branches.push(visible.sort());
     }
     branches.push(entries.filter((entry) => entry.directory).map((entry) => entry.name));
     return { folder, names, entries, branches };
@@ -139,7 +149,8 @@ async function selectDashboardFolder(folders, target) {
 
 async function openFile(path) {
   if (await realpath(path) !== path) return null;
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  const handle = await open(path, flags);
   try {
     const info = await handle.stat({ bigint: true });
     if (info.isFile() && await realpath(path) === path && matches(await stat(path, { bigint: true }), identity(info))) {
@@ -169,6 +180,7 @@ export function servePreviews(findFolder, listFolders = () => []) {
 
     let file;
     try {
+      const locale = preferredLocale(request.headers['accept-language']);
       if (request.url.split('?', 1)[0] === '/') {
         const folders = [];
         for (const folder of listFolders()) {
@@ -179,7 +191,8 @@ export function servePreviews(findFolder, listFolders = () => []) {
         if (selection && (findFolder(selection.folder.id) !== selection.folder || !(await folderExists(selection.folder)))) {
           selection = null;
         }
-        sendPage(request, response, dashboardPage(folders.filter((folder) => findFolder(folder.id) === folder), selection, request.socket.localPort));
+        const available = folders.filter((folder) => findFolder(folder.id) === folder);
+        sendPage(request, response, dashboardPage(available, selection, request.socket.localPort, locale), locale);
         return;
       }
       const target = previewPath(request.url);
@@ -212,7 +225,7 @@ export function servePreviews(findFolder, listFolders = () => []) {
             response.writeHead(404).end();
             return;
           }
-          sendPage(request, response, directoryPage(folder, target.names, entries));
+          sendPage(request, response, directoryPage(folder, target.names, entries, locale), locale);
           return;
         }
       } else if (target.trailingSlash) {

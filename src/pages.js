@@ -71,9 +71,30 @@ export function escapeHtml(value) {
   })[character]);
 }
 
-function page(title, body) {
+const labels = {
+  en: {
+    appTitle: 'Local preview server',
+    emptyFiles: 'This folder has no previewable files or subfolders.', noFoldersTitle: 'No preview folders',
+    publishHint: 'Publish a folder through MCP to see its files here.', folderPath: 'Folder path',
+    openNewTab: 'Open in new tab', purpose: 'Purpose note', noPurpose: 'No purpose note added.',
+    files: 'Files', item: 'item', items: 'items', unreadable: 'This folder could not be read.',
+    serverRunning: 'Server is running', published: 'Published folders', noFolders: 'No folders published.',
+    folderNavigation: 'Folder navigation', parent: 'Parent folder', allFolders: 'All preview folders',
+  },
+  ja: {
+    appTitle: 'ローカルプレビューサーバー',
+    emptyFiles: 'プレビューできるファイルやサブフォルダーはありません。', noFoldersTitle: 'プレビュー対象のフォルダーがありません',
+    publishHint: 'MCP からフォルダーを公開すると、ここにファイルが表示されます。', folderPath: 'フォルダーのパス',
+    openNewTab: '新しいタブで開く', purpose: '用途メモ', noPurpose: '用途メモはありません。',
+    files: 'ファイル', item: '項目', items: '項目', unreadable: 'このフォルダーを読み取れませんでした。',
+    serverRunning: 'サーバー稼働中', published: '公開中のフォルダー', noFolders: '公開中のフォルダーはありません。',
+    folderNavigation: 'フォルダーの移動', parent: '親フォルダー', allFolders: 'すべてのプレビューフォルダー',
+  },
+};
+
+function page(title, body, locale = 'en') {
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="${locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escapeHtml(title)}</title><link rel="icon" href="data:,"><style>${tokens}${style}</style></head><body>${body}</body></html>`;
 }
 
@@ -106,8 +127,8 @@ function treeBranch(folder, selection, depth = 0) {
   }).join('') + '</ul>';
 }
 
-function files(entries, linkFor, openFilesInNewTab = false) {
-  if (!entries.length) return '<p class="empty">This folder has no previewable files or subfolders.</p>';
+function files(entries, linkFor, openFilesInNewTab = false, locale = 'en') {
+  if (!entries.length) return `<p class="empty">${labels[locale].emptyFiles}</p>`;
   return '<ul class="file-list">' + entries.map((entry) => {
     const href = linkFor(entry);
     const newTab = openFilesInNewTab && !entry.directory;
@@ -115,9 +136,10 @@ function files(entries, linkFor, openFilesInNewTab = false) {
   }).join('') + '</ul>';
 }
 
-function details(selection) {
+function details(selection, locale) {
+  const text = labels[locale];
   if (!selection) {
-    return '<main class="details"><h1>No preview folders</h1><p class="empty">Publish a folder through MCP to see its files here.</p></main>';
+    return `<main class="details"><h1>${text.noFoldersTitle}</h1><p class="empty">${text.publishHint}</p></main>`;
   }
   const { folder, names, entries } = selection;
   const rootName = basename(folder.directory);
@@ -128,30 +150,34 @@ function details(selection) {
   }).join('');
   const note = folder.note?.trim();
   return `<main class="details">
-    ${crumbs ? '<nav class="breadcrumbs" aria-label="Folder path">' + crumbs + '</nav>' : ''}
+    ${crumbs ? `<nav class="breadcrumbs" aria-label="${text.folderPath}">` + crumbs + '</nav>' : ''}
     <header class="detail-head"><div class="detail-title"><h1>${escapeHtml(name)}</h1><code class="path">${escapeHtml(join(folder.directory, ...names))}</code></div>
-    <a class="preview-button" href="${escapeHtml(previewUrl(folder, names))}" target="_blank" rel="noopener noreferrer">Open in new tab<span aria-hidden="true">↗</span></a></header>
-    <section class="note" aria-labelledby="note-label"><h2 id="note-label">Purpose note</h2><p${note ? '' : ' class="muted"'}>${escapeHtml(note || 'No purpose note added.')}</p></section>
-    <section aria-labelledby="files-label"><div class="files-heading"><h2 id="files-label">Files</h2><span class="item-count">${entries.length} ${entries.length === 1 ? 'item' : 'items'}</span></div>
-    ${selection.unavailable ? '<p class="empty">This folder could not be read.</p>' : files(entries, (entry) => entry.directory ? dashboardUrl(folder, [...names, entry.name]) : escapeHtml(previewUrl(folder, [...names, entry.name], false)), true)}</section>
+    <a class="preview-button" href="${escapeHtml(previewUrl(folder, names))}" target="_blank" rel="noopener noreferrer">${text.openNewTab}<span aria-hidden="true">↗</span></a></header>
+    <section class="note" aria-labelledby="note-label"><h2 id="note-label">${text.purpose}</h2><p${note ? '' : ' class="muted"'}>${escapeHtml(note || text.noPurpose)}</p></section>
+    <section aria-labelledby="files-label"><div class="files-heading"><h2 id="files-label">${text.files}</h2><span class="item-count">${new Intl.NumberFormat(locale).format(entries.length)} ${entries.length === 1 ? text.item : text.items}</span></div>
+    ${selection.unavailable ? `<p class="empty">${text.unreadable}</p>` : files(entries, (entry) => entry.directory ? dashboardUrl(folder, [...names, entry.name]) : escapeHtml(previewUrl(folder, [...names, entry.name], false)), true, locale)}</section>
   </main>`;
 }
 
-export function dashboardPage(folders, selection, port) {
+export function dashboardPage(folders, selection, port, locale = 'en') {
+  locale = labels[locale] ? locale : 'en';
+  const text = labels[locale];
   const entries = folders.map((folder) => {
     const active = selection?.folder === folder;
     return '<li>' + treeLink(folder, basename(folder.directory), [], active && selection.names.length === 0, active,
       active ? Boolean(selection.branches[0]?.length) : true) + (active ? treeBranch(folder, selection) : '') + '</li>';
   }).join('');
-  return page('Local preview server', `<div class="explorer"><aside class="sidebar">
-    <header class="sidebar-head"><p class="brand">Local preview server</p><div class="server"><span class="running">Server is running</span><code>${escapeHtml(port)}</code></div></header>
-    <nav aria-labelledby="tree-label"><h2 id="tree-label" class="tree-label">Published folders</h2>${entries ? '<ul class="tree">' + entries + '</ul>' : '<p class="empty">No folders published.</p>'}</nav>
-    </aside>${details(selection)}</div>`);
+  return page(text.appTitle, `<div class="explorer"><aside class="sidebar">
+    <header class="sidebar-head"><p class="brand">${text.appTitle}</p><div class="server"><span class="running">${text.serverRunning}</span><code>${escapeHtml(port)}</code></div></header>
+    <nav aria-labelledby="tree-label"><h2 id="tree-label" class="tree-label">${text.published}</h2>${entries ? '<ul class="tree">' + entries + '</ul>' : `<p class="empty">${text.noFolders}</p>`}</nav>
+    </aside>${details(selection, locale)}</div>`, locale);
 }
 
-export function directoryPage(folder, names, entries) {
+export function directoryPage(folder, names, entries, locale = 'en') {
+  locale = labels[locale] ? locale : 'en';
+  const text = labels[locale];
   const title = names.length ? names.join('/') + '/' : basename(folder.directory) + '/';
-  const parent = names.length ? `<a href="${escapeHtml(previewUrl(folder, names.slice(0, -1)))}">Parent folder</a> <span aria-hidden="true">/</span> ` : '';
-  return page('Files: ' + title, `<main class="directory"><nav class="breadcrumbs" aria-label="Folder navigation">${parent}<a href="/">All preview folders</a></nav><h1>${escapeHtml(title)}</h1>
-    ${files(entries, (entry) => escapeHtml(previewUrl(folder, [...names, entry.name], entry.directory)))}</main>`);
+  const parent = names.length ? `<a href="${escapeHtml(previewUrl(folder, names.slice(0, -1)))}">${text.parent}</a> <span aria-hidden="true">/</span> ` : '';
+  return page(text.files + ': ' + title, `<main class="directory"><nav class="breadcrumbs" aria-label="${text.folderNavigation}">${parent}<a href="/">${text.allFolders}</a></nav><h1>${escapeHtml(title)}</h1>
+    ${files(entries, (entry) => escapeHtml(previewUrl(folder, [...names, entry.name], entry.directory)), false, locale)}</main>`, locale);
 }

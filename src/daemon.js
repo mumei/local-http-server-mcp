@@ -5,7 +5,8 @@ import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import lockfile from 'proper-lockfile';
 import { approveFolder } from './approval.js';
-import { hostname } from './config.js';
+import { hostname, usesNamedPipe } from './config.js';
+import { createControlVerifier, requestProofHeader, responseProofHeader } from './control-auth.js';
 import { folderExists, inspectFolder, servePreviews } from './files.js';
 
 const folderSchema = z.object({
@@ -27,7 +28,7 @@ const stateSchema = z.object({
 async function loadState(path) {
   try {
     const info = await lstat(path);
-    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+    if (!info.isFile() || (!usesNamedPipe && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0))) {
       throw new Error('The state file must be a private regular file owned by your user.');
     }
     return stateSchema.parse(JSON.parse(await readFile(path, 'utf8')));
@@ -97,7 +98,7 @@ async function readBody(request) {
     if (bytes > 8192) throw new Error('The request is too large.');
     pieces.push(piece);
   }
-  return JSON.parse(Buffer.concat(pieces).toString('utf8'));
+  return Buffer.concat(pieces).toString('utf8');
 }
 
 export async function startDaemon(config, { approve = approveFolder, idleMs = 60000 } = {}) {
@@ -119,6 +120,7 @@ export async function startDaemon(config, { approve = approveFolder, idleMs = 60
     () => state?.folders ?? [],
   ));
   const control = createServer(handleControl);
+  const verifyControl = config.controlKey && createControlVerifier(config.controlKey);
   const preview = (folder) => ({
     id: folder.id, directory: folder.directory, url: `http://${hostname}:${state.port}/p/${folder.id}/`,
     ...(folder.note && { note: folder.note }),
@@ -181,19 +183,26 @@ export async function startDaemon(config, { approve = approveFolder, idleMs = 60
   }
 
   async function handleControl(request, response) {
-    if (stopping) return json(response, 503, { error: 'The server is shutting down.' });
-    if (request.method === 'GET' && request.url === '/lease') {
-      leases++;
-      scheduleShutdown();
-      response.writeHead(200, { 'Content-Type': 'text/plain' });
-      response.flushHeaders();
-      response.once('close', () => {
-        leases--;
-        scheduleShutdown();
-      });
-      return;
-    }
     try {
+      const hasBody = ['POST', 'PATCH', 'DELETE'].includes(request.method);
+      const body = hasBody ? await readBody(request) : '';
+      if (verifyControl) {
+        const proof = verifyControl(request.headers[requestProofHeader], request.method, request.url, body);
+        if (!proof) return json(response, 403, { error: 'Invalid control request proof.' });
+        response.setHeader(responseProofHeader, proof);
+      }
+      if (stopping) return json(response, 503, { error: 'The server is shutting down.' });
+      if (request.method === 'GET' && request.url === '/lease') {
+        leases++;
+        scheduleShutdown();
+        response.writeHead(200, { 'Content-Type': 'text/plain' });
+        response.flushHeaders();
+        response.once('close', () => {
+          leases--;
+          scheduleShutdown();
+        });
+        return;
+      }
       if (request.method === 'GET' && request.url === '/status') {
         const warning = state.port === state.requestedPort ? undefined :
           `TCP port ${state.requestedPort} is in use. Previews are served on ${state.port}.`;
@@ -209,17 +218,17 @@ export async function startDaemon(config, { approve = approveFolder, idleMs = 60
       if (request.method === 'POST' && request.url === '/folders') {
         const { directory, note } = z.object({
           directory: z.string().min(1).max(4096), note: noteSchema.optional(),
-        }).parse(await readBody(request));
+        }).parse(JSON.parse(body));
         return json(response, 200, await add(directory, note));
       }
       if (request.method === 'PATCH' && request.url === '/folders/note') {
         const { id, note } = z.object({
           id: z.string().regex(/^[a-f0-9]{32}$/), note: noteSchema,
-        }).parse(await readBody(request));
+        }).parse(JSON.parse(body));
         return json(response, 200, await updateNote(id, note));
       }
       if (request.method === 'DELETE' && request.url === '/folders') {
-        const id = z.string().regex(/^[a-f0-9]{32}$/).parse((await readBody(request)).id);
+        const id = z.string().regex(/^[a-f0-9]{32}$/).parse(JSON.parse(body).id);
         await transaction((folders) => folders.some((folder) => folder.id === id) ? folders.filter((folder) => folder.id !== id) : folders);
         return json(response, 200, { id, removed: true });
       }
@@ -246,12 +255,14 @@ export async function startDaemon(config, { approve = approveFolder, idleMs = 60
     const port = await listenWithFallback(http, config.requestedPort, fallback);
     state = { version: 1, requestedPort: config.requestedPort, port, folders: previous?.folders ?? [] };
     await storeState(stateFile, state);
-    const stale = await lstat(config.socketPath).catch((error) => {
-      if (error.code !== 'ENOENT') throw error;
-    });
-    if (stale) {
-      if (!stale.isSocket()) throw new Error('The control socket path is occupied by a different file.');
-      await unlink(config.socketPath);
+    if (!usesNamedPipe) {
+      const stale = await lstat(config.socketPath).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (stale) {
+        if (!stale.isSocket()) throw new Error('The control socket path is occupied by a different file.');
+        await unlink(config.socketPath);
+      }
     }
     await listen(control, { path: config.socketPath });
     scheduleShutdown();

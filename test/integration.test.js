@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -7,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { loadConfig } from '../src/config.js';
+import { loadConfig, usesNamedPipe } from '../src/config.js';
+import { requestProof, requestProofHeader } from '../src/control-auth.js';
 import { startDaemon } from '../src/daemon.js';
 
 const projectDirectory = fileURLToPath(new URL('..', import.meta.url));
@@ -27,8 +29,9 @@ async function closeServer(server) {
   });
 }
 
-async function fixture(t, { occupied = false, approve } = {}) {
-  const temporary = await realpath(await mkdtemp(join(tmpdir(), 'local-http-mcp-test-')));
+async function fixture(t, { occupied = false, approve, authenticated = false } = {}) {
+  const temporaryParent = usesNamedPipe ? process.env.LOCALAPPDATA : tmpdir();
+  const temporary = await realpath(await mkdtemp(join(temporaryParent, 'local-http-mcp-test-')));
   const stateDirectory = join(temporary, 'state');
   await mkdir(stateDirectory, { mode: 0o700 });
   const blocker = createServer((_request, response) => response.end('occupied'));
@@ -36,6 +39,7 @@ async function fixture(t, { occupied = false, approve } = {}) {
   if (!occupied) await closeServer(blocker);
   const env = { ...process.env, LOCAL_HTTP_MCP_STATE_DIR: stateDirectory, LOCAL_HTTP_MCP_PORT: String(port) };
   const config = await loadConfig(env);
+  if (authenticated && !config.controlKey) config.controlKey = randomBytes(32).toString('hex');
   const clients = [];
   const approvals = [];
   let daemon;
@@ -43,7 +47,7 @@ async function fixture(t, { occupied = false, approve } = {}) {
     await Promise.allSettled(clients.map((client) => client.close()));
     await daemon?.close();
     if (occupied) await closeServer(blocker);
-    await rm(dirname(config.socketPath), { recursive: true, force: true });
+    if (!usesNamedPipe) await rm(dirname(config.socketPath), { recursive: true, force: true });
     await rm(temporary, { recursive: true, force: true });
   });
   const start = async () => {
@@ -60,9 +64,14 @@ async function fixture(t, { occupied = false, approve } = {}) {
   return {
     temporary, config, approvals, port,
     restart: async () => { await daemon.close(); await start(); },
-    control: (method, path, body) => new Promise((resolve, reject) => {
-      const connection = request({ socketPath: config.socketPath, method, path,
-        headers: body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(JSON.stringify(body)) } : {} }, (response) => {
+    control: (method, path, body, proof) => new Promise((resolve, reject) => {
+      const payload = body === undefined ? undefined : JSON.stringify(body);
+      const header = proof === null ? undefined : proof ?? (config.controlKey && requestProof(config.controlKey, method, path, payload));
+      const headers = {
+        ...(payload && { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }),
+        ...(header && { [requestProofHeader]: header }),
+      };
+      const connection = request({ socketPath: config.socketPath, method, path, headers }, (response) => {
         let data = '';
         response.setEncoding('utf8');
         response.on('data', (chunk) => { data += chunk; });
@@ -72,7 +81,7 @@ async function fixture(t, { occupied = false, approve } = {}) {
         });
       });
       connection.on('error', reject);
-      connection.end(body ? JSON.stringify(body) : undefined);
+      connection.end(payload);
     }),
     connect: async () => {
       const client = new Client({ name: 'integration-test', version: '1.0.0' });
@@ -97,10 +106,15 @@ async function tool(client, name, args = {}) {
 }
 
 test('approved publication and removal persist across daemon restarts', { timeout: 20_000 }, async (t) => {
-  const f = await fixture(t);
+  const f = await fixture(t, { authenticated: true });
   const directory = join(f.temporary, 'preview');
   await mkdir(directory);
   await writeFile(join(directory, 'index.html'), '<h1>persistent preview</h1>');
+  assert.equal((await f.control('POST', '/folders', { directory }, null)).status, 403);
+  assert.equal(f.approvals.length, 0);
+  const proof = requestProof(f.config.controlKey, 'GET', '/folders');
+  assert.equal((await f.control('GET', '/folders', undefined, proof)).status, 200);
+  assert.equal((await f.control('GET', '/folders', undefined, proof)).status, 403);
   const published = await f.control('POST', '/folders', { directory, note: '  Release notes  ' });
   assert.equal(published.status, 200);
   const preview = published.body;
@@ -168,8 +182,13 @@ test('directory links open a new tab, index files resolve, and hidden or symlink
     await writeFile(join(directory, '.hidden.txt'), 'hidden secret');
     await writeFile(join(directory, '.private', 'secret.txt'), 'private secret');
     await writeFile(join(f.temporary, 'outside.txt'), 'outside secret');
-    await symlink(join(f.temporary, 'outside.txt'), join(directory, 'escape.txt'));
-    await symlink(join(directory, 'hello world.html'), join(directory, 'alias.html'));
+    if (usesNamedPipe) {
+      await symlink(f.temporary, join(directory, 'escape'), 'junction');
+      await symlink(join(directory, 'nested'), join(directory, 'alias'), 'junction');
+    } else {
+      await symlink(join(f.temporary, 'outside.txt'), join(directory, 'escape.txt'));
+      await symlink(join(directory, 'hello world.html'), join(directory, 'alias.html'));
+    }
     const { body: preview } = await f.control('POST', '/folders', { directory, note: '<b>Mockup</b>' });
     const response = await fetch(preview.url);
     assert.equal(response.status, 200);
@@ -179,6 +198,14 @@ test('directory links open a new tab, index files resolve, and hidden or symlink
     assert.ok(fileLink, 'directory listing must link to the public file');
     const dashboard = await fetch(new URL('/', preview.url));
     assert.equal(dashboard.status, 200);
+    const japanese = await fetch(new URL('/', preview.url), { headers: { 'Accept-Language': 'ja-JP, en;q=0.7' } });
+    assert.equal(japanese.headers.get('content-language'), 'ja');
+    assert.match(japanese.headers.get('vary'), /accept-language/i);
+    assert.match(await japanese.text(), /<html lang="ja">/);
+    const listingInJapanese = await fetch(preview.url, { headers: { 'Accept-Language': 'de, ja;q=0.9' } });
+    assert.match(await listingInJapanese.text(), /<html lang="ja">/);
+    const unsupported = await fetch(preview.url, { headers: { 'Accept-Language': 'de' } });
+    assert.equal(unsupported.headers.get('content-language'), 'en');
     const dashboardHtml = await dashboard.text();
     const dashboardLinks = dashboardHtml.match(/<a\b[^>]*>/gi) ?? [];
     assert.match(dashboardHtml, /&lt;b&gt;Mockup&lt;\/b&gt;/);
@@ -198,7 +225,8 @@ test('directory links open a new tab, index files resolve, and hidden or symlink
     assert.equal(await (await fetch(preview.url + 'hello%20world.html')).text(), '<h1>public</h1>');
     assert.equal(await (await fetch(preview.url + 'nested/')).text(), '<h1>nested index</h1>');
     assert.equal((await fetch(preview.url + 'nested', { redirect: 'manual' })).status, 308);
-    for (const suffix of ['.hidden.txt', '%2ehidden.txt', '.private/secret.txt', 'escape.txt', 'alias.html']) {
+    const unsafeLinks = usesNamedPipe ? ['escape/outside.txt', 'alias/index.html', 'hello%20world.html%3Ahidden'] : ['escape.txt', 'alias.html'];
+    for (const suffix of ['.hidden.txt', '%2ehidden.txt', '.private/secret.txt', ...unsafeLinks]) {
       assert.equal((await fetch(preview.url + suffix)).status, 404, suffix);
     }
   });

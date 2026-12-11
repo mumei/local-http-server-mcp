@@ -35,7 +35,7 @@ tool('list_previews',
   z.object({}), readOnly, () => daemon.invoke('/folders'));
 
 tool('publish_folder',
-  'Start serving a folder on this Mac. New folders require the user to approve the resolved path in a macOS dialog.',
+  'Start serving a folder on this computer. New folders require the user to approve the resolved path in a desktop dialog.',
   z.object({
     directory: z.string().min(1).max(4096).describe('Absolute path to the folder to serve'),
     note: noteSchema.optional(),
