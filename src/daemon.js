@@ -13,7 +13,9 @@ const folderSchema = z.object({
   directory: z.string().refine(isAbsolute),
   device: z.string().regex(/^\d+$/),
   inode: z.string().regex(/^\d+$/),
+  note: z.string().trim().min(1).max(500).optional(),
 });
+const noteSchema = z.string().trim().max(500).nullable();
 const portSchema = z.number().int().min(1024).max(65535);
 const stateSchema = z.object({
   version: z.literal(1),
@@ -119,11 +121,12 @@ export async function startDaemon(config, { approve = approveFolder, idleMs = 60
   const control = createServer(handleControl);
   const preview = (folder) => ({
     id: folder.id, directory: folder.directory, url: `http://${hostname}:${state.port}/p/${folder.id}/`,
+    ...(folder.note && { note: folder.note }),
   });
 
   async function transaction(change) {
     const operation = tail.then(async () => {
-      const folders = change(state.folders);
+      const folders = await change(state.folders);
       if (folders === state.folders) return;
       const next = { ...state, folders };
       await storeState(stateFile, next);
@@ -133,10 +136,25 @@ export async function startDaemon(config, { approve = approveFolder, idleMs = 60
     await operation;
   }
 
-  async function add(directory) {
+  async function updateNote(id, note) {
+    let updated;
+    await transaction(async (folders) => {
+      const folder = folders.find((entry) => entry.id === id);
+      if (!folder) throw new Error('The preview is not registered.');
+      if (!(await folderExists(folder))) throw new Error('The preview folder is unavailable or has changed.');
+      const { note: previousNote, ...identity } = folder;
+      updated = { ...identity, ...(note && { note }) };
+      return previousNote === updated.note ? folders : folders.map((entry) => entry.id === id ? updated : entry);
+    });
+    return preview(updated);
+  }
+
+  async function add(directory, note) {
     const selected = await inspectFolder(directory);
     const existing = state.folders.find((folder) => folder.directory === selected.directory);
-    if (existing && await folderExists(existing)) return preview(existing);
+    if (existing && await folderExists(existing)) {
+      return note === undefined ? preview(existing) : updateNote(existing.id, note);
+    }
     let approval = pending.get(selected.directory);
     if (!approval) {
       approval = (async () => {
@@ -144,12 +162,17 @@ export async function startDaemon(config, { approve = approveFolder, idleMs = 60
         const folder = { ...selected, id: randomBytes(16).toString('hex') };
         if (stopping) throw new Error('The server is shutting down.');
         if (!(await folderExists(folder))) throw new Error('The folder changed while approval was open.');
-        await transaction((folders) => [...folders.filter((entry) => entry.directory !== folder.directory), folder]);
-        return preview(folder);
+        await transaction((folders) => {
+          const previous = folders.find((entry) => entry.directory === folder.directory);
+          if (previous?.note) folder.note = previous.note;
+          return [...folders.filter((entry) => entry.directory !== folder.directory), folder];
+        });
+        return folder;
       })().finally(() => pending.delete(selected.directory));
       pending.set(selected.directory, approval);
     }
-    return approval;
+    const folder = await approval;
+    return note === undefined ? preview(folder) : updateNote(folder.id, note);
   }
 
   function scheduleShutdown() {
@@ -184,8 +207,16 @@ export async function startDaemon(config, { approve = approveFolder, idleMs = 60
         return json(response, 200, { folders: entries.filter(Boolean) });
       }
       if (request.method === 'POST' && request.url === '/folders') {
-        const { directory } = await readBody(request);
-        return json(response, 200, await add(directory));
+        const { directory, note } = z.object({
+          directory: z.string().min(1).max(4096), note: noteSchema.optional(),
+        }).parse(await readBody(request));
+        return json(response, 200, await add(directory, note));
+      }
+      if (request.method === 'PATCH' && request.url === '/folders/note') {
+        const { id, note } = z.object({
+          id: z.string().regex(/^[a-f0-9]{32}$/), note: noteSchema,
+        }).parse(await readBody(request));
+        return json(response, 200, await updateNote(id, note));
       }
       if (request.method === 'DELETE' && request.url === '/folders') {
         const id = z.string().regex(/^[a-f0-9]{32}$/).parse((await readBody(request)).id);

@@ -9,6 +9,8 @@ import { loadConfig } from './src/config.js';
 const server = new McpServer({ name: 'local-http-server-mcp', version: '0.1.0' });
 const daemon = createDaemonClient(await loadConfig());
 const readOnly = { readOnlyHint: true, openWorldHint: false };
+const noteSchema = z.string().trim().max(500).nullable()
+  .describe('Optional purpose memo, up to 500 characters after trimming; null or blank clears it');
 
 function tool(name, description, inputSchema, annotations, run) {
   server.registerTool(name, { description, inputSchema, annotations }, async (input) => {
@@ -29,14 +31,26 @@ tool('get_server_status',
   z.object({}), readOnly, () => daemon.status());
 
 tool('list_previews',
-  'List the folders currently served by the shared local HTTP server and their browser URLs.',
+  'List the folders currently served by the shared local HTTP server, their browser URLs, and any purpose memos.',
   z.object({}), readOnly, () => daemon.invoke('/folders'));
 
 tool('publish_folder',
   'Start serving a folder on this Mac. New folders require the user to approve the resolved path in a macOS dialog.',
-  z.object({ directory: z.string().min(1).max(4096).describe('Absolute path to the folder to serve') }),
+  z.object({
+    directory: z.string().min(1).max(4096).describe('Absolute path to the folder to serve'),
+    note: noteSchema.optional(),
+  }),
   { destructiveHint: false, idempotentHint: true, openWorldHint: false },
   (data) => daemon.invoke('/folders', { method: 'POST', data, timeout: 70000 }));
+
+tool('update_preview_note',
+  'Set or clear the purpose memo of a registered, available preview folder without another approval dialog.',
+  z.object({
+    id: z.string().regex(/^[a-f0-9]{32}$/).describe('ID returned by publish_folder or list_previews'),
+    note: noteSchema,
+  }),
+  { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  (data) => daemon.invoke('/folders/note', { method: 'PATCH', data }));
 
 tool('unpublish_folder',
   'Remove the folder from the shared preview list and disable its URL. The local files are kept.',

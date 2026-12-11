@@ -1,0 +1,9 @@
+[
+  {
+    "date": "2026-12-11",
+    "macrostructure": "Split-pane explorer",
+    "theme": "Cobalt",
+    "enrichment": "none",
+    "brief": "Show server status and folder hierarchy alongside the selected preview's purpose and files."
+  }
+]

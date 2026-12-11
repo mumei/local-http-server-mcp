@@ -1,0 +1,39 @@
+/* Hallmark · macrostructure: split-pane explorer · genre: modern-minimal · theme: Cobalt · anchor hue: cobalt */
+:root {
+  color-scheme: light;
+  --color-paper: oklch(98% .006 255);
+  --color-surface: oklch(100% 0 0);
+  --color-ink: oklch(25% .038 258);
+  --color-muted: oklch(46% .033 257);
+  --color-rule: oklch(89% .016 255);
+  --color-wash: oklch(95% .023 255);
+  --color-accent: oklch(49% .207 260);
+  --color-accent-strong: oklch(41% .185 260);
+  --color-accent-ink: oklch(99% .004 255);
+  --color-sidebar: oklch(21% .04 258);
+  --color-sidebar-ink: oklch(95% .015 255);
+  --color-sidebar-muted: oklch(76% .035 253);
+  --color-sidebar-rule: oklch(36% .046 257);
+  --color-sidebar-hover: oklch(28% .052 257);
+  --color-selected: oklch(34% .10 260);
+  --color-signal: oklch(82% .127 167);
+  --color-focus: oklch(51% .167 251);
+  --color-focus-on-dark: oklch(78% .132 248);
+  --font-display: 'Space Grotesk', 'Avenir Next', system-ui, sans-serif;
+  --font-body: Inter, system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --space-1: .25rem;
+  --space-2: .5rem;
+  --space-3: .75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+  --text-xs: .75rem;
+  --text-sm: .875rem;
+  --text-body: 1rem;
+  --text-title: clamp(1.75rem, 4vw, 3.25rem);
+  --radius-control: .375rem;
+}

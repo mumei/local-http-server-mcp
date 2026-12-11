@@ -67,6 +67,7 @@ function sendPage(request, response, html) {
   response.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Length': Buffer.byteLength(html),
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   });
   response.end(request.method === 'HEAD' ? undefined : html);
 }
@@ -95,6 +96,45 @@ async function directoryEntries(path) {
     }
   }
   return entries;
+}
+
+async function isDirectory(path) {
+  try {
+    return await realpath(path) === path && (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function selectDashboardFolder(folders, target) {
+  const query = new URLSearchParams(target.split('?').slice(1).join('?'));
+  const requestedFolder = folders.find((folder) => folder.id === query.get('preview'));
+  const folder = requestedFolder ?? folders[0];
+  if (!folder) return null;
+
+  const relativePath = requestedFolder && query.get('path');
+  let names = relativePath ? relativePath.split('/') : [];
+  let path = join(folder.directory, ...names);
+  if (!names.every(safeName) || !(await isDirectory(path))) {
+    names = [];
+    path = folder.directory;
+  }
+
+  try {
+    const entries = await directoryEntries(path);
+    entries.sort((a, b) => Number(b.directory) - Number(a.directory));
+    const branches = [];
+    for (let depth = 0; depth < names.length; depth++) {
+      const parent = join(folder.directory, ...names.slice(0, depth));
+      if (!(await isDirectory(parent))) break;
+      const children = await readdir(parent, { withFileTypes: true });
+      branches.push(children.filter((entry) => entry.isDirectory() && safeName(entry.name)).map((entry) => entry.name).sort());
+    }
+    branches.push(entries.filter((entry) => entry.directory).map((entry) => entry.name));
+    return { folder, names, entries, branches };
+  } catch {
+    return { folder, names, entries: [], branches: [], unavailable: true };
+  }
 }
 
 async function openFile(path) {
@@ -135,7 +175,11 @@ export function servePreviews(findFolder, listFolders = () => []) {
           if (/^[a-f0-9]{32}$/.test(folder.id) && findFolder(folder.id) === folder && await folderExists(folder)) folders.push(folder);
         }
         folders.sort((a, b) => a.directory < b.directory ? -1 : a.directory > b.directory ? 1 : 0);
-        sendPage(request, response, dashboardPage(folders));
+        let selection = await selectDashboardFolder(folders, request.url);
+        if (selection && (findFolder(selection.folder.id) !== selection.folder || !(await folderExists(selection.folder)))) {
+          selection = null;
+        }
+        sendPage(request, response, dashboardPage(folders.filter((folder) => findFolder(folder.id) === folder), selection, request.socket.localPort));
         return;
       }
       const target = previewPath(request.url);

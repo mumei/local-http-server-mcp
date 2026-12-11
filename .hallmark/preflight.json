@@ -1,0 +1,12 @@
+{
+  "date": "2026-12-11",
+  "scope": "Top dashboard",
+  "framework": "Node.js with server-rendered HTML",
+  "sources": ["package.json", "src/pages.js"],
+  "priorDesign": {
+    "fonts": "System sans and monospace",
+    "palette": "Light cool-grey canvas, blue links, green status text",
+    "motion": "None",
+    "spacing": "Fixed pixel spacing"
+  }
+}
